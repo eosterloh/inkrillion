@@ -13,7 +13,7 @@ Open [http://localhost:43123](http://localhost:43123).
 
 ## How to play
 
-- **Daily ascent** — One round per calendar day, seven prompts. Everyone gets the same prompts for a given date.
+- **Daily ascent** — One round per local calendar day, seven prompts. Everyone gets the same prompts for a given date, and prompts rotate without repeats (35 prompts = a 5-day cycle). Refreshing mid-round resumes where you left off.
 - **Practice waves** — Unlimited random rounds for warmup.
 - Type one answer per prompt. Typos and simple plurals are fuzzy-matched against hand-built answer banks.
 - **Scoring ladder** (high → low): Sun Deck 100, Crowd Surf 85, High Tide 60, Ripple 30, Driftwood 15, Bathysphere 10, Sunk 0 (invalid).
@@ -21,15 +21,24 @@ Open [http://localhost:43123](http://localhost:43123).
 
 ## Offline-first
 
-35 prompts with graded answer banks run fully offline. Unknown answers that look valid default to **Ripple (30)** until matched.
+35 prompts with graded answer banks run fully offline. Gibberish ("zxqvbn") is sunk by a cheap heuristic. Unknown answers that look valid default to **Ripple (30)** when no judge is available (not cached, so a judge can grade them later).
 
-## Optional LLM judge
+## LLM judge
 
-Set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`, default `gpt-4o-mini`) to let unseen answers be validated and graded for commonness. Verdicts are cached under `.data/judge-cache.json` so repeat answers score consistently. Without a key, the game still plays using banks + fallback scoring.
+Off-bank answers are validated and graded for commonness by an LLM, cached per prompt + normalized answer.
+
+- **On Vercel:** uses [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) with the deployment's OIDC token. No secret to configure; AI Gateway just has to be enabled on the team.
+- **Local:** set `AI_GATEWAY_API_KEY` (or `vercel env pull`), or fall back to `OPENAI_API_KEY` (+ optional `OPENAI_MODEL`, default `gpt-4o-mini`).
+- `JUDGE_MODEL` overrides the Gateway model (default `google/gemini-2.5-flash-lite`). `JUDGE_DISABLED=1` turns the judge off.
+- The judge route has a best-effort per-IP limit (40/min per instance) and caps answers at 60 characters.
+
+## Development
 
 ```bash
-export OPENAI_API_KEY=sk-...
-npm run dev
+npm test          # vitest: daily rotation, matching, judge, API route
+npm run lint
+npm run typecheck
+npm run build
 ```
 
 ## Tech

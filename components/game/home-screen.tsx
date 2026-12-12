@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useHydrated } from "@/lib/use-hydrated";
 import { dateKeyFor, GAME_TAGLINE, GAME_TITLE } from "@/lib/game/daily";
 import { loadDailyResult, loadLastResult } from "@/lib/game/storage";
 import type { RoundResult } from "@/lib/game/types";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   Card,
@@ -18,16 +18,10 @@ import { Badge } from "@/components/ui/badge";
 import { TIERS } from "@/lib/game/tiers";
 
 export function HomeScreen() {
-  const [dailyDone, setDailyDone] = useState(false);
-  const [todayKey, setTodayKey] = useState("");
-  const [last, setLast] = useState<RoundResult | null>(null);
-
-  useEffect(() => {
-    const key = dateKeyFor();
-    setTodayKey(key);
-    setDailyDone(!!loadDailyResult(key));
-    setLast(loadLastResult());
-  }, []);
+  const hydrated = useHydrated();
+  const todayKey = hydrated ? dateKeyFor() : "";
+  const dailyDone = hydrated && !!loadDailyResult(todayKey);
+  const last: RoundResult | null = hydrated ? loadLastResult() : null;
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-6 px-4 py-8 pb-12">

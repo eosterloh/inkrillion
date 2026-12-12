@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { dateKeyFor, dailyPrompts, practicePrompts } from "@/lib/game/daily";
 import { scoreFromBank, fallbackScore } from "@/lib/game/score-client";
 import {
+  clearDailyProgress,
+  loadDailyProgress,
   loadDailyResult,
+  saveDailyProgress,
   saveDailyResult,
   savePracticeResult,
 } from "@/lib/game/storage";
@@ -21,27 +24,27 @@ export function PlayRound() {
   const router = useRouter();
   const params = useSearchParams();
   const mode = params.get("mode") === "practice" ? "practice" : "daily";
-  const dateKey = dateKeyFor();
+  // This component only renders on the client (useSearchParams under
+  // Suspense in a static page), so lazy state can read localStorage directly.
+  const [dateKey] = useState(() => dateKeyFor());
+  const [prompts] = useState<Prompt[]>(() =>
+    mode === "daily" ? dailyPrompts(dateKey) : practicePrompts()
+  );
+  const [resumed] = useState<ScoredAnswer[]>(() =>
+    mode === "daily" ? loadDailyProgress(dateKey).slice(0, PROMPTS_PER_ROUND - 1) : []
+  );
 
-  const [prompts, setPrompts] = useState<Prompt[] | null>(null);
-
-  useEffect(() => {
-    setPrompts(mode === "daily" ? dailyPrompts(dateKey) : practicePrompts());
-  }, [mode, dateKey]);
-
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(resumed.length);
   const [input, setInput] = useState("");
-  const [runningScore, setRunningScore] = useState(0);
-  const [answers, setAnswers] = useState<ScoredAnswer[]>([]);
+  const [runningScore, setRunningScore] = useState(() =>
+    resumed.reduce((sum, a) => sum + a.points, 0)
+  );
+  const [answers, setAnswers] = useState<ScoredAnswer[]>(resumed);
   const [lastReveal, setLastReveal] = useState<ScoredAnswer | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [blocked, setBlocked] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (mode === "daily" && loadDailyResult(dateKey)) {
-      setBlocked(dateKey);
-    }
-  }, [mode, dateKey]);
+  const [blocked] = useState<string | null>(() =>
+    mode === "daily" && loadDailyResult(dateKey) ? dateKey : null
+  );
 
   const current = prompts?.[index];
   const progressPct = (index / PROMPTS_PER_ROUND) * 100;
@@ -71,6 +74,7 @@ export function PlayRound() {
     setLastReveal(scored);
     setInput("");
     setSubmitting(false);
+    if (mode === "daily") saveDailyProgress(dateKey, nextAnswers);
 
     if (index + 1 >= PROMPTS_PER_ROUND) {
       const result: RoundResult = {
@@ -81,7 +85,10 @@ export function PlayRound() {
         totalScore: nextScore,
         completedAt: new Date().toISOString(),
       };
-      if (mode === "daily") saveDailyResult(dateKey, result);
+      if (mode === "daily") {
+        saveDailyResult(dateKey, result);
+        clearDailyProgress(dateKey);
+      }
       else savePracticeResult(result);
       sessionStorage.setItem("crowd-swell-result", JSON.stringify(result));
       router.push("/results");
@@ -102,7 +109,6 @@ export function PlayRound() {
     router,
     runningScore,
     submitting,
-    prompts,
   ]);
 
   if (blocked) {
