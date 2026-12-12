@@ -2,148 +2,74 @@ import { NextResponse } from "next/server";
 import { matchBankEntry, cacheKey } from "@/lib/game/match-bank";
 import { PROMPT_BY_ID } from "@/lib/game/prompts";
 import { getCachedVerdict, setCachedVerdict } from "@/lib/game/judge-cache";
-import { looksLikeValidGuess } from "@/lib/game/normalize";
-import { tierFromBankGrade, TIERS } from "@/lib/game/tiers";
+import { judgeBackend, llmJudge } from "@/lib/game/judge";
+import { looksLikeValidGuess, MAX_ANSWER_LENGTH } from "@/lib/game/normalize";
+import { allowRequest, clientIp } from "@/lib/game/rate-limit";
+import { tierFromBankGrade, TIERS, type TierId } from "@/lib/game/tiers";
 import type { ScoredAnswer } from "@/lib/game/types";
-
-interface JudgeBody {
-  promptId: string;
-  answer: string;
-}
-
-async function llmJudge(
-  promptText: string,
-  answer: string
-): Promise<{ valid: boolean; grade: number }> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("no_key");
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: process.env.OPENAI_MODEL ?? "gpt-4o-mini",
-      temperature: 0.2,
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "crowd_swell_verdict",
-          strict: true,
-          schema: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              valid: { type: "boolean" },
-              grade: {
-                type: "integer",
-                description:
-                  "1=obscure niche … 6=everyone would say it. 0 if invalid.",
-                minimum: 0,
-                maximum: 6,
-              },
-            },
-            required: ["valid", "grade"],
-          },
-        },
-      },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You judge answers for a Family-Feud-style word game. Higher grade = MORE COMMON answers that survey crowds would give. Invalid off-topic answers: valid=false, grade=0.",
-        },
-        {
-          role: "user",
-          content: `Prompt: "${promptText}"\nAnswer: "${answer}"\nRate commonness 1-6 if valid.`,
-        },
-      ],
-    }),
-  });
-  if (!res.ok) throw new Error(`openai_${res.status}`);
-  const data = (await res.json()) as {
-    choices: { message: { content: string } }[];
-  };
-  const parsed = JSON.parse(data.choices[0].message.content) as {
-    valid: boolean;
-    grade: number;
-  };
-  return parsed;
-}
 
 function toScored(
   raw: string,
-  tierId: ReturnType<typeof tierFromBankGrade> | "sunk",
+  tierId: TierId,
   source: ScoredAnswer["source"],
-  matched: string | null
+  matched: string | null,
 ): ScoredAnswer {
-  const id = tierId === "sunk" ? "sunk" : tierId;
-  return {
-    raw,
-    matched,
-    tierId: id,
-    points: TIERS[id].points,
-    source,
-  };
+  return { raw, matched, tierId, points: TIERS[tierId].points, source };
 }
 
 export async function POST(req: Request) {
-  let body: JudgeBody;
+  let body: unknown;
   try {
-    body = (await req.json()) as JudgeBody;
+    body = await req.json();
   } catch {
     return NextResponse.json({ error: "bad_json" }, { status: 400 });
   }
-  const { promptId, answer } = body;
+  const { promptId, answer } = (body ?? {}) as { promptId?: unknown; answer?: unknown };
+  if (typeof promptId !== "string" || typeof answer !== "string") {
+    return NextResponse.json({ error: "bad_request" }, { status: 400 });
+  }
   const prompt = PROMPT_BY_ID.get(promptId);
   if (!prompt) {
     return NextResponse.json({ error: "unknown_prompt" }, { status: 404 });
   }
+  const raw = answer.trim().slice(0, MAX_ANSWER_LENGTH);
 
-  const bankHit = matchBankEntry(answer, prompt);
+  const bankHit = matchBankEntry(raw, prompt);
   if (bankHit) {
-    const tierId = tierFromBankGrade(bankHit.grade);
     return NextResponse.json(
-      toScored(answer, tierId, "bank", bankHit.text)
+      toScored(raw, tierFromBankGrade(bankHit.grade), "bank", bankHit.text),
     );
   }
 
-  const key = cacheKey(promptId, answer);
+  if (!looksLikeValidGuess(raw)) {
+    return NextResponse.json(toScored(raw, "sunk", "fallback", null));
+  }
+
+  const key = cacheKey(promptId, raw);
   const cached = getCachedVerdict(key);
   if (cached) {
     if (!cached.valid || cached.grade <= 0) {
-      return NextResponse.json(toScored(answer, "sunk", "cache", null));
+      return NextResponse.json(toScored(raw, "sunk", "cache", null));
     }
-    const tierId = tierFromBankGrade(cached.grade);
     return NextResponse.json(
-      toScored(answer, tierId, "cache", cached.canonical ?? null)
+      toScored(raw, tierFromBankGrade(cached.grade), "cache", cached.canonical ?? null),
     );
   }
 
-  if (!looksLikeValidGuess(answer)) {
-    setCachedVerdict(key, { valid: false, grade: 0 });
-    return NextResponse.json(toScored(answer, "sunk", "fallback", null));
-  }
-
-  if (process.env.OPENAI_API_KEY) {
+  const backend = judgeBackend();
+  if (backend.kind !== "none" && allowRequest(clientIp(req))) {
     try {
-      const verdict = await llmJudge(prompt.text, answer);
-      setCachedVerdict(key, {
-        valid: verdict.valid && verdict.grade > 0,
-        grade: verdict.valid ? verdict.grade : 0,
-      });
-      if (!verdict.valid || verdict.grade <= 0) {
-        return NextResponse.json(toScored(answer, "sunk", "llm", null));
+      const verdict = await llmJudge(prompt.text, raw, backend);
+      setCachedVerdict(key, verdict);
+      if (!verdict.valid) {
+        return NextResponse.json(toScored(raw, "sunk", "llm", null));
       }
-      const tierId = tierFromBankGrade(verdict.grade);
-      return NextResponse.json(toScored(answer, tierId, "llm", null));
-    } catch {
-      /* fall through */
+      return NextResponse.json(toScored(raw, tierFromBankGrade(verdict.grade), "llm", null));
+    } catch (error) {
+      console.warn("judge failed, using fallback", error instanceof Error ? error.message : error);
     }
   }
 
-  const fallback = toScored(answer, "ripple", "fallback", null);
-  setCachedVerdict(key, { valid: true, grade: 3 });
-  return NextResponse.json(fallback);
+  // Not cached on purpose: a later judge call should get a chance to grade it.
+  return NextResponse.json(toScored(raw, "ripple", "fallback", null));
 }

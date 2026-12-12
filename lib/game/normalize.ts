@@ -66,10 +66,29 @@ export function fuzzyEquals(a: string, b: string): boolean {
   return levenshtein(na, nb) <= limit;
 }
 
+export const MAX_ANSWER_LENGTH = 60;
+
+/**
+ * Cheap gibberish filter used before (or instead of) the LLM judge. Rejects
+ * keyboard mashes like "zxqvbn" or "asdfgh" that used to score 30 points.
+ */
 export function looksLikeValidGuess(raw: string): boolean {
+  if (typeof raw !== "string") return false;
   const n = normalizeAnswer(raw);
-  if (n.length < 2) return false;
+  if (n.length < 2 || n.length > MAX_ANSWER_LENGTH) return false;
   if (!/[a-z]/.test(n)) return false;
-  const letters = (n.match(/[a-z]/g) ?? []).length;
-  return letters / n.replace(/\s/g, "").length >= 0.6;
+  const compact = n.replace(/\s/g, "");
+  const letters = (compact.match(/[a-z]/g) ?? []).length;
+  if (letters / compact.length < 0.6) return false;
+  for (const word of n.split(" ")) {
+    const w = word.replace(/[^a-z]/g, "");
+    if (w.length < 4) continue;
+    // Every real English word of 4+ letters has a vowel (y counts).
+    if (!/[aeiouy]/.test(w)) return false;
+    // Five consonants in a row is basically never a real answer.
+    if (/[^aeiouy]{5,}/.test(w)) return false;
+    // Same letter 3+ times in a row ("aaaa", "zzzz").
+    if (/(.)\1\1/.test(w)) return false;
+  }
+  return true;
 }

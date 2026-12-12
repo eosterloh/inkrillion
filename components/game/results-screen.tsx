@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { dateKeyFor } from "@/lib/game/daily";
@@ -21,28 +21,9 @@ import { Badge } from "@/components/ui/badge";
 
 export function ResultsScreen() {
   const params = useSearchParams();
-  const [result, setResult] = useState<RoundResult | null>(null);
   const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    const fromSession = sessionStorage.getItem("crowd-swell-result");
-    if (fromSession) {
-      try {
-        setResult(JSON.parse(fromSession) as RoundResult);
-        return;
-      } catch {
-        /* fall through */
-      }
-    }
-    const mode = params.get("mode");
-    const date = params.get("date");
-    if (mode === "daily" && date) {
-      setResult(loadDailyResult(date));
-      return;
-    }
-    const daily = loadDailyResult(dateKeyFor());
-    setResult(daily ?? loadLastResult());
-  }, [params]);
+  // Rendered client-only (useSearchParams under Suspense), so storage is safe.
+  const [result] = useState<RoundResult | null>(() => readResult(params));
 
   if (!result) {
     return (
@@ -157,4 +138,19 @@ export function ResultsScreen() {
       </div>
     </main>
   );
+}
+function readResult(params: URLSearchParams): RoundResult | null {
+  if (typeof window === "undefined") return null;
+  const fromSession = sessionStorage.getItem("crowd-swell-result");
+  if (fromSession) {
+    try {
+      return JSON.parse(fromSession) as RoundResult;
+    } catch {
+      /* fall through */
+    }
+  }
+  const mode = params.get("mode");
+  const date = params.get("date");
+  if (mode === "daily" && date) return loadDailyResult(date);
+  return loadDailyResult(dateKeyFor()) ?? loadLastResult();
 }
